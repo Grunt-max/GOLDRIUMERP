@@ -876,13 +876,15 @@ def split_receivable_balance(balance):
     return balance
 
 
-def receivable_account_totals(account):
+def receivable_account_totals(account, exclude_transaction_id=None):
     """Return an account's opening balance plus explicitly assigned later items."""
     gold = account.opening_gold_balance
     labor = account.opening_labor_balance
     items = SaleItem.objects.exclude(transaction__status="cancel").filter(
         receivable_account=account, is_deleted=False,
     ).select_related("transaction")
+    if exclude_transaction_id:
+        items = items.exclude(transaction_id=exclude_transaction_id)
     if account.opening_date:
         items = items.filter(transaction__sale_date__gt=account.opening_date)
     for item in items:
@@ -1917,6 +1919,148 @@ def sale_create(request):
     })
 
 
+def sale_edit_lookup(request):
+    transaction_no = request.GET.get("transaction_no", "").strip()
+    if not transaction_no:
+        messages.error(request, "수정할 기존 거래번호를 입력하세요.")
+        return redirect("erp:sales_list")
+    sale = SaleTransaction.objects.filter(
+        Q(transaction_no=transaction_no) | Q(legacy_transaction_no=transaction_no)
+    ).first()
+    if sale is None:
+        messages.error(request, f"거래번호 {transaction_no}를 찾을 수 없습니다.")
+        return redirect("erp:sales_list")
+    return redirect("erp:sale_edit", pk=sale.pk)
+
+
+def _sale_edit_reference_context():
+    product_defaults = [{
+        "id": product.id, "model_number": product.code, "name": product.name,
+        "material_id": None, "color_id": None, "weight": "",
+        "unit_price": str(product.unit_price), "loss_rate": None,
+        "image_url": product.image.url if product.image else "",
+        "aliases": list(product.aliases.values_list("alias", flat=True)),
+        "weight_profiles": [{
+            "material_id": profile.material_id, "color_id": profile.color_id,
+            "weight": str(profile.average_weight), "sale_samples": profile.sale_sample_count,
+            "purchase_samples": profile.purchase_sample_count,
+        } for profile in product.weight_profiles.all()],
+    } for product in Product.objects.filter(active=True).prefetch_related("aliases", "weight_profiles")]
+    material_defaults = [{
+        "id": material.id, "name": material.name, "loss_rate": str(material.default_loss_rate),
+        "purity_rate": str(material.purity_rate), "apply_loss_rate": material.apply_loss_rate,
+        "payment_material": material.name.strip().upper() == "24K",
+    } for material in Material.objects.filter(active=True)]
+    return {
+        "product_defaults": product_defaults,
+        "material_defaults": material_defaults,
+        "customer_defaults": list(Customer.objects.filter(customer_type="sales").values("id", "name", "settlement_type")),
+        "receivable_accounts": list(ReceivableAccount.objects.filter(
+            active=True, customer__receivable_accounts_enabled=True,
+        ).values("id", "customer_id", "name")),
+    }
+
+
+def sale_edit(request, pk):
+    sale = get_object_or_404(SaleTransaction.objects.select_related("customer"), pk=pk)
+    active_items = list(sale.items.filter(is_deleted=False).select_related("product", "material", "color", "receivable_account"))
+    if any(item.entry_type not in {"sale", "return", "payment"} for item in active_items):
+        messages.error(request, "WG·DC·VD가 포함된 이관 거래는 현재 수정 화면에서 변경할 수 없습니다.")
+        return redirect("erp:sale_transaction_detail", pk=sale.pk)
+
+    account_ids = {item.receivable_account_id for item in active_items}
+    if len(account_ids) > 1:
+        messages.error(request, "여러 미수계정이 섞인 거래는 계정 보존을 위해 먼저 거래를 분리한 뒤 수정하세요.")
+        return redirect("erp:sale_transaction_detail", pk=sale.pk)
+    initial_account = active_items[0].receivable_account_id if active_items and len(account_ids) == 1 else None
+    header_initial = {
+        "customer": sale.customer_id, "receivable_account": initial_account,
+        "ordered_at": sale.sale_date, "status": sale.status, "memo": sale.memo,
+    }
+    line_initial = [{
+        "item_id": item.pk, "entry_type": item.entry_type, "model_number": item.model_number,
+        "material": item.material_id, "color": item.color_id, "weight": item.weight,
+        "settlement_weight": item.settlement_weight, "loss_rate": item.loss_rate,
+        "quantity": item.quantity, "unit_price": item.unit_price, "memo": item.memo,
+    } for item in active_items]
+    header_form = SaleHeaderForm(request.POST or None, prefix="header", initial=header_initial)
+    line_formset = SaleLineFormSet(request.POST or None, prefix="lines", initial=line_initial)
+
+    if request.method == "POST" and header_form.is_valid() and line_formset.is_valid():
+        lines = [
+            form.cleaned_data for form in line_formset
+            if form.cleaned_data.get("_entered") and not form.cleaned_data.get("DELETE")
+        ]
+        submitted_ids = [line.get("item_id") for line in lines if line.get("item_id")]
+        if len(submitted_ids) != len(set(submitted_ids)) or not set(submitted_ids).issubset({item.pk for item in active_items}):
+            return HttpResponseBadRequest("이 거래에 속하지 않는 판매 품목입니다.")
+
+        with transaction.atomic():
+            locked_sale = SaleTransaction.objects.select_for_update().select_related("customer").get(pk=sale.pk)
+            locked_items = {
+                item.pk: item for item in locked_sale.items.select_for_update().filter(is_deleted=False)
+            }
+            previous_customer = locked_sale.customer
+            kept_ids = set()
+            account = header_form.cleaned_data.get("receivable_account")
+            for line in lines:
+                item_id = line.get("item_id")
+                item = locked_items.get(item_id) if item_id else SaleItem(transaction=locked_sale)
+                if item is None:
+                    return HttpResponseBadRequest("수정 중 판매 품목 상태가 변경되었습니다.")
+                old_quantity, old_unit_price, old_model_number = item.quantity, item.unit_price, item.model_number
+                item.entry_type = line["entry_type"]
+                item.product = line.get("catalog_product") or (
+                    item.product if item.pk and old_model_number.strip().casefold() == line["model_number"].strip().casefold() else None
+                )
+                item.model_number = line["model_number"].strip()
+                item.receivable_account = account
+                item.material = line["material"]
+                item.color = line.get("color")
+                item.weight = line["weight"]
+                item.settlement_weight = line.get("settlement_weight")
+                item.loss_rate = line.get("loss_rate") or 0
+                item.quantity = line["quantity"]
+                item.unit_price = line["unit_price"]
+                item.memo = line.get("memo") or ""
+                item.is_deleted = False
+                if item.pk and (old_quantity != item.quantity or old_unit_price != item.unit_price):
+                    item.labor_total_override = None
+                item.save()
+                kept_ids.add(item.pk)
+            for item_id, item in locked_items.items():
+                if item_id not in kept_ids:
+                    item.is_deleted = True
+                    item.save(update_fields=["is_deleted"])
+
+            locked_sale.customer = header_form.cleaned_data["customer"]
+            locked_sale.sale_date = header_form.cleaned_data["ordered_at"]
+            locked_sale.status = header_form.cleaned_data["status"]
+            locked_sale.memo = header_form.cleaned_data.get("memo", "")
+            locked_sale.save(update_fields=["customer", "sale_date", "status", "memo"])
+            locked_sale.refresh_totals()
+            if previous_customer_id := getattr(previous_customer, "pk", None):
+                if previous_customer_id != locked_sale.customer_id:
+                    SaleCustomerChangeLog.objects.create(
+                        transaction=locked_sale, transaction_no=locked_sale.transaction_no,
+                        previous_customer=previous_customer, new_customer=locked_sale.customer,
+                        changed_by=request.user if request.user.is_authenticated else None,
+                        reason="판매 수정 화면에서 변경", account_change_summary="수정 화면 선택 계정 적용",
+                    )
+
+        messages.success(request, f"거래번호 {sale.transaction_no}를 수정했습니다.")
+        if request.POST.get("_popup") == "1":
+            return render(request, "erp/sale_saved.html", {"sale": sale})
+        return redirect("erp:sales_list")
+
+    context = {
+        "header_form": header_form, "line_formset": line_formset, "edit_sale": sale,
+        "submission_failed": request.method == "POST", "exclude_transaction_id": sale.pk,
+    }
+    context.update(_sale_edit_reference_context())
+    return render(request, "erp/sale_form.html", context)
+
+
 def receivables_list(request):
     rows = {}
     active_accounts = list(ReceivableAccount.objects.filter(
@@ -1986,11 +2130,14 @@ def receivables_list(request):
 def customer_sales_summary(request, pk):
     customer = get_object_or_404(Customer, pk=pk, customer_type="sales")
     sales = SaleTransaction.objects.exclude(status="cancel").filter(customer=customer)
+    exclude_transaction_id = request.GET.get("exclude_transaction", "")
+    if exclude_transaction_id.isdigit():
+        sales = sales.exclude(pk=exclude_transaction_id)
     account_id = request.GET.get("account", "")
     account = None
     if account_id.isdigit():
         account = get_object_or_404(ReceivableAccount, pk=account_id, customer=customer, active=True)
-    balances = receivable_account_totals(account) if account else customer_receivable_totals(sales)
+    balances = receivable_account_totals(account, exclude_transaction_id) if account else customer_receivable_totals(sales)
     recent_transaction_date = sales.order_by("-sale_date", "-id").values_list("sale_date", flat=True).first()
     recent_payment_date = sales.filter(items__entry_type="payment").order_by("-sale_date", "-id").values_list("sale_date", flat=True).first()
     return JsonResponse({

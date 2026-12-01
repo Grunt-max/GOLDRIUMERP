@@ -1,6 +1,6 @@
 {% load static %}
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>거래 명세표 {{ sale.transaction_no }}</title><link rel="stylesheet" href="{% static 'erp/transaction_print.css' %}"></head><body>
-<div class="print-actions"><button type="button" onclick="window.print()">인쇄</button><button type="button" onclick="window.close()">닫기</button></div>
+<div class="print-actions"><button type="button" onclick="location.href='{% url 'erp:sale_edit' sale.pk %}'">수정</button><button type="button" onclick="window.print()">인쇄</button><button type="button" onclick="window.close()">닫기</button></div>
 {% for statement_page in statement_pages %}<main class="statement-page">
 {% for copy in copies %}<section class="statement-copy">
   <h1>[{{ sale.customer.name }}{% if receivable_account %} / {{ receivable_account.name }}{% endif %}] 거래 명세서</h1>

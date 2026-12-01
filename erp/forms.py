@@ -719,6 +719,7 @@ class MoneyDecimalField(forms.DecimalField):
 
 
 class SaleLineForm(forms.Form):
+    item_id = forms.IntegerField(required=False, widget=forms.HiddenInput())
     entry_type = forms.ChoiceField(
         label="구분",
         choices=(("sale", "판매"), ("return", "반품"), ("payment", "결제")),

@@ -95,6 +95,88 @@ class SaleStructureTests(TestCase):
         self.assertEqual(log.reason, "거래처 오입력 정정")
         self.assertEqual(log.account_change_summary, "코코 미수→코코 미수")
 
+    def test_existing_sale_can_be_loaded_by_transaction_number_and_edited(self):
+        sale = SaleTransaction.objects.create(
+            transaction_no="26120100001", customer=self.customer, sale_date=date(2026, 12, 1),
+            memo="수정 전 거래",
+        )
+        keep = SaleItem.objects.create(
+            transaction=sale, entry_type="sale", model_number="EDIT-KEEP",
+            material=self.material_14, color=self.color_p, weight=Decimal("2.000"),
+            settlement_weight=Decimal("1.900"), quantity=1, loss_rate=2, unit_price=1000,
+        )
+        remove = SaleItem.objects.create(
+            transaction=sale, entry_type="sale", model_number="EDIT-REMOVE",
+            material=self.material_18, weight=Decimal("1.000"), quantity=1, loss_rate=2, unit_price=2000,
+        )
+        sale.refresh_totals()
+
+        lookup = self.client.get(reverse("erp:sale_edit_lookup"), {"transaction_no": sale.transaction_no})
+        self.assertRedirects(lookup, reverse("erp:sale_edit", args=[sale.pk]))
+        edit_page = self.client.get(reverse("erp:sale_edit", args=[sale.pk]))
+        self.assertContains(edit_page, "판매 수정")
+        self.assertContains(edit_page, sale.transaction_no)
+        self.assertEqual(edit_page.context["line_formset"].forms[0].initial["item_id"], keep.pk)
+
+        response = self.client.post(reverse("erp:sale_edit", args=[sale.pk]), {
+            "_popup": "0",
+            "header-customer": self.customer.pk,
+            "header-receivable_account": "",
+            "header-ordered_at": "2026-12-02",
+            "header-status": "done",
+            "header-memo": "수정 완료",
+            "lines-TOTAL_FORMS": "3", "lines-INITIAL_FORMS": "0",
+            "lines-MIN_NUM_FORMS": "0", "lines-MAX_NUM_FORMS": "1000",
+            "lines-0-item_id": keep.pk, "lines-0-entry_type": "sale",
+            "lines-0-model_number": "EDIT-KEPT", "lines-0-material": self.material_14.pk,
+            "lines-0-color": self.color_p.pk, "lines-0-weight": "3.000",
+            "lines-0-settlement_weight": "1.900",
+            "lines-0-loss_rate": "3", "lines-0-quantity": "2",
+            "lines-0-unit_price": "1500", "lines-0-memo": "중량 수정",
+            "lines-1-item_id": remove.pk, "lines-1-entry_type": "sale",
+            "lines-1-model_number": "EDIT-REMOVE", "lines-1-material": self.material_18.pk,
+            "lines-1-weight": "1.000", "lines-1-loss_rate": "2",
+            "lines-1-quantity": "1", "lines-1-unit_price": "2000", "lines-1-DELETE": "on",
+            "lines-2-entry_type": "sale", "lines-2-model_number": "EDIT-NEW",
+            "lines-2-material": self.material_18.pk, "lines-2-weight": "1.500",
+            "lines-2-loss_rate": "2", "lines-2-quantity": "1",
+            "lines-2-unit_price": "2500", "lines-2-memo": "추가 품목",
+        })
+
+        self.assertRedirects(response, reverse("erp:sales_list"))
+        sale.refresh_from_db()
+        keep.refresh_from_db()
+        remove.refresh_from_db()
+        self.assertEqual(sale.transaction_no, "26120100001")
+        self.assertEqual(sale.sale_date, date(2026, 12, 2))
+        self.assertEqual(sale.memo, "수정 완료")
+        self.assertEqual(keep.model_number, "EDIT-KEPT")
+        self.assertEqual(keep.weight, Decimal("3.000"))
+        self.assertEqual(keep.settlement_weight, Decimal("1.900"))
+        self.assertTrue(remove.is_deleted)
+        self.assertTrue(sale.items.filter(model_number="EDIT-NEW", is_deleted=False).exists())
+        self.assertEqual(sale.total_labor_amount, Decimal("5500"))
+
+    def test_sale_edit_rejects_item_from_another_transaction(self):
+        sale = SaleTransaction.objects.create(customer=self.customer, sale_date=date(2026, 12, 1))
+        other = SaleTransaction.objects.create(customer=self.customer, sale_date=date(2026, 12, 1))
+        foreign_item = SaleItem.objects.create(
+            transaction=other, entry_type="sale", model_number="FOREIGN",
+            material=self.material_14, weight=1, quantity=1, loss_rate=0, unit_price=1000,
+        )
+        response = self.client.post(reverse("erp:sale_edit", args=[sale.pk]), {
+            "header-customer": self.customer.pk, "header-receivable_account": "",
+            "header-ordered_at": "2026-12-01", "header-status": "new", "header-memo": "",
+            "lines-TOTAL_FORMS": "1", "lines-INITIAL_FORMS": "0",
+            "lines-MIN_NUM_FORMS": "0", "lines-MAX_NUM_FORMS": "1000",
+            "lines-0-item_id": foreign_item.pk, "lines-0-entry_type": "sale",
+            "lines-0-model_number": "FOREIGN", "lines-0-material": self.material_14.pk,
+            "lines-0-weight": "1", "lines-0-loss_rate": "0", "lines-0-quantity": "1",
+            "lines-0-unit_price": "1000", "lines-0-memo": "",
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(foreign_item.transaction, other)
+
     def test_change_sale_customer_clears_old_customer_receivable_account_when_no_match(self):
         new_customer = Customer.objects.create(name="기본미수 판매처", customer_type="sales")
         old_account = ReceivableAccount.objects.create(customer=self.customer, name="이전 전용 미수")
