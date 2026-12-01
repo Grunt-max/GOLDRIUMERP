@@ -17,7 +17,7 @@
     <div class="legacy-query-row">
       <div class="legacy-date-group"><b>거래일</b><input type="date" name="start_date" value="{{ start_date }}"><span>~</span><input type="date" name="end_date" value="{{ end_date }}"></div>
       <div class="legacy-search-group"><input type="search" name="q" value="{{ query }}" placeholder="거래처·모델·거래번호"><select name="page_size"><option value="30" {% if page_size == '30' %}selected{% endif %}>30줄</option><option value="50" {% if page_size == '50' %}selected{% endif %}>50줄</option><option value="100" {% if page_size == '100' %}selected{% endif %}>100줄</option></select><button type="submit" class="legacy-find">🔍 검색</button></div>
-      <div class="legacy-command-group"><a class="legacy-refresh" href="{% url 'erp:sales_list' %}">⟳ 새로고침</a><button type="button" class="legacy-write" onclick="const number=prompt('수정할 기존 거래번호를 입력하세요.');if(number&&number.trim()){window.open('{% url 'erp:sale_edit_lookup' %}?transaction_no='+encodeURIComponent(number.trim()),'erp-sale-edit','width=1500,height=850,scrollbars=yes,resizable=yes')}">✎ 거래수정</button><a class="legacy-write" href="{% url 'erp:sale_create' %}" target="erp-sale-entry" onclick="if(matchMedia('(max-width:700px)').matches){location.href=this.href}else{window.open(this.href,this.target,'width=1500,height=850,scrollbars=yes,resizable=yes')}return false">✎ 자료등록</a></div>
+      <div class="legacy-command-group"><a class="legacy-refresh" href="{% url 'erp:sales_list' %}">⟳ 새로고침</a><a class="legacy-write" href="{% url 'erp:sale_create' %}" target="erp-sale-entry" onclick="if(matchMedia('(max-width:700px)').matches){location.href=this.href}else{window.open(this.href,this.target,'width=1500,height=850,scrollbars=yes,resizable=yes')}return false">✎ 자료등록</a></div>
       <label class="include-deleted"><input type="checkbox" name="include_deleted" value="1" {% if include_deleted %}checked{% endif %}> 삭제 포함</label>
     </div>
     <div class="legacy-result">총 <b>{{ result_count|erp_number:0 }}</b>건 · 총 <b>{{ total_quantity|erp_quantity }}</b>개 · {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 페이지</div>
@@ -36,7 +36,7 @@
         <tr><th colspan="12" class="sum-label">미수 증감(판매-반품-결제)</th><th class="num">{{ receivable_pure|erp_number:weight_decimal_places }}</th><th></th><th></th><th class="num">{{ receivable_labor|erp_number:0 }}</th></tr>
       </tfoot>
     </table></div>
-    <div class="legacy-actions"><b>✓ 체크된 것</b><button type="submit" formaction="{% url 'erp:sales_split' %}">거래번호 분리</button><button type="submit" formaction="{% url 'erp:sales_merge' %}">거래번호 통합</button><button type="button" id="open-sale-customer-change">거래처 변경</button><button type="button">거래구분 변경</button><button type="button">거래일 변경</button><button type="button">명세표 출력</button><button type="submit" class="return-button" formaction="{% url 'erp:sales_return' %}" onclick="return confirm('선택한 판매 품목을 오늘 날짜로 반품 처리할까요?')">반품</button><button type="submit" class="soft-delete-button" formaction="{% url 'erp:sales_soft_delete' %}" onclick="return confirm('선택한 판매 자료를 삭제 처리할까요?')">삭제</button></div>
+    <div class="legacy-actions"><b>✓ 체크된 것</b><button type="button" id="open-sale-edit">거래수정</button><button type="submit" formaction="{% url 'erp:sales_split' %}">거래번호 분리</button><button type="submit" formaction="{% url 'erp:sales_merge' %}">거래번호 통합</button><button type="button" id="open-sale-customer-change">거래처 변경</button><button type="button">거래구분 변경</button><button type="button">거래일 변경</button><button type="button">명세표 출력</button><button type="submit" class="return-button" formaction="{% url 'erp:sales_return' %}" onclick="return confirm('선택한 판매 품목을 오늘 날짜로 반품 처리할까요?')">반품</button><button type="submit" class="soft-delete-button" formaction="{% url 'erp:sales_soft_delete' %}" onclick="return confirm('선택한 판매 자료를 삭제 처리할까요?')">삭제</button></div>
   </form>
 
   {% if page_obj.paginator.num_pages > 1 %}<nav class="legacy-pagination" aria-label="판매 목록 페이지">
@@ -60,6 +60,11 @@
 <script>
 const saleChecks=()=>[...document.querySelectorAll('input[name="order_ids"]:checked')];
 document.querySelector('[data-check-all]')?.addEventListener('change',e=>document.querySelectorAll('input[name="order_ids"]').forEach(box=>box.checked=e.target.checked));
+document.getElementById('open-sale-edit')?.addEventListener('click',()=>{
+  const numbers=[...new Set(saleChecks().map(box=>box.dataset.transactionNo))];
+  if(numbers.length!==1){alert(numbers.length?'한 거래번호의 품목만 체크하세요.':'수정할 판매 자료를 먼저 체크하세요.');return;}
+  window.open(`{% url 'erp:sale_edit_lookup' %}?transaction_no=${encodeURIComponent(numbers[0])}`,'erp-sale-edit','width=1500,height=850,scrollbars=yes,resizable=yes');
+});
 document.getElementById('open-sale-customer-change')?.addEventListener('click',()=>{
   const numbers=[...new Set(saleChecks().map(box=>box.dataset.transactionNo))];
   if(!numbers.length){alert('거래처를 변경할 판매 자료를 먼저 체크하세요.');return;}

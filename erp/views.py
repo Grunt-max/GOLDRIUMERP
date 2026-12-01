@@ -2018,7 +2018,8 @@ def sale_edit(request, pk):
                 item.material = line["material"]
                 item.color = line.get("color")
                 item.weight = line["weight"]
-                item.settlement_weight = line.get("settlement_weight")
+                if not item.pk:
+                    item.settlement_weight = line.get("settlement_weight")
                 item.loss_rate = line.get("loss_rate") or 0
                 item.quantity = line["quantity"]
                 item.unit_price = line["unit_price"]

@@ -116,7 +116,11 @@ class SaleStructureTests(TestCase):
         edit_page = self.client.get(reverse("erp:sale_edit", args=[sale.pk]))
         self.assertContains(edit_page, "판매 수정")
         self.assertContains(edit_page, sale.transaction_no)
+        self.assertNotContains(edit_page, "정산중량(g)")
         self.assertEqual(edit_page.context["line_formset"].forms[0].initial["item_id"], keep.pk)
+        sales_page = self.client.get(reverse("erp:sales_list"))
+        self.assertContains(sales_page, 'id="open-sale-edit"')
+        self.assertContains(sales_page, "거래번호 분리")
 
         response = self.client.post(reverse("erp:sale_edit", args=[sale.pk]), {
             "_popup": "0",
@@ -130,7 +134,6 @@ class SaleStructureTests(TestCase):
             "lines-0-item_id": keep.pk, "lines-0-entry_type": "sale",
             "lines-0-model_number": "EDIT-KEPT", "lines-0-material": self.material_14.pk,
             "lines-0-color": self.color_p.pk, "lines-0-weight": "3.000",
-            "lines-0-settlement_weight": "1.900",
             "lines-0-loss_rate": "3", "lines-0-quantity": "2",
             "lines-0-unit_price": "1500", "lines-0-memo": "중량 수정",
             "lines-1-item_id": remove.pk, "lines-1-entry_type": "sale",
